@@ -340,6 +340,9 @@ class CellularConnectionManager {
     }
     
     func parseHttpStatusCode(response: String) -> Int {
+        // A status line shorter than "HTTP/1.1 200" (12 chars) can't contain a status code.
+        // Bounds-check rather than crash; callers already treat a 0 status as "unexpected status".
+        guard response.count >= 12 else { return 0 }
         let status = response[response.index(response.startIndex, offsetBy: 9)..<response.index(response.startIndex, offsetBy: 12)]
         return Int(status) ?? 0
     }

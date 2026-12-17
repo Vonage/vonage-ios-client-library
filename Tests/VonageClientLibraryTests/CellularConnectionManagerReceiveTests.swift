@@ -117,6 +117,56 @@ final class CellularConnectionManagerReceiveTests: XCTestCase {
         XCTAssertEqual(step, .needsMore(data("HTTP/1.1 200 OK")))
     }
 
+    /// Regression for the Airbnb crash report: a status line split so the first write is
+    /// shorter than the 12 characters `parseHttpStatusCode` reads. Must be carried forward,
+    /// not parsed, and the final assembled response must still resolve correctly.
+    func testFirstChunkShorterThanStatusLineIsCarriedForwardAndResponseStillResolves() {
+        let segments = ["HTTP/1.1 2", "00 OK\r\nContent-Type: application/json\r\n\r\n{\"ok\":true}"]
+
+        var buffer = Data()
+        for (index, segment) in segments.enumerated() {
+            let isLast = index == segments.count - 1
+            switch manager.nextReceiveStep(accumulated: buffer, chunk: data(segment), isComplete: isLast, error: nil) {
+            case .needsMore(let partial):
+                buffer = partial
+            case .complete(let full):
+                buffer = full
+            case .failed(let reason):
+                return XCTFail("unexpected failure: \(reason)")
+            }
+        }
+
+        let outcome = handle(responseData: buffer)
+        guard case .dataOK(let connectionResponse) = outcome else {
+            return XCTFail("expected dataOK but got \(String(describing: outcome))")
+        }
+        XCTAssertEqual(connectionResponse.status, 200)
+    }
+
+    // MARK: - Status line bounds safety
+
+    /// `parseHttpStatusCode` reads characters 9..<12. A string shorter than that must not crash.
+    func testParseHttpStatusCodeReturnsZeroForStringShorterThanStatusCode() {
+        XCTAssertEqual(manager.parseHttpStatusCode(response: "HTTP"), 0)
+        XCTAssertEqual(manager.parseHttpStatusCode(response: ""), 0)
+        XCTAssertEqual(manager.parseHttpStatusCode(response: "HTTP/1.1 20"), 0) // 11 chars, one short
+    }
+
+    func testParseHttpStatusCodeParsesExactlyTwelveCharacters() {
+        XCTAssertEqual(manager.parseHttpStatusCode(response: "HTTP/1.1 200"), 200)
+    }
+
+    /// A completed response that is genuinely too short to contain a status line must surface
+    /// as a controlled SDK error, not crash and not be silently dropped.
+    func testMalformedTooShortCompletedResponseReturnsControlledError() {
+        let outcome = handle(responseData: data("HTTP/1.1"))
+
+        guard case .err(let error) = outcome else {
+            return XCTFail("expected err but got \(String(describing: outcome))")
+        }
+        XCTAssertEqual(error, NetworkError.other("Unexpected HTTP Status 0"))
+    }
+
     // MARK: - Interpreting the assembled response
 
     func testAssembledJsonResponseIsReportedAsSuccess() {
